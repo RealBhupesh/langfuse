@@ -246,10 +246,40 @@ describe("chatCompletionHandler", () => {
       "text/plain; charset=utf-8",
     );
     expect(mocks.generate).not.toHaveBeenCalled();
-    expect(mocks.stream).toHaveBeenCalledWith({
-      model: { adapter: "openai", id: "gpt-4.1" },
-      connection: { secretKey: "encrypted-key" },
-      messages: [{ role: "user", content: "Hello" }],
+    expect(mocks.stream).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: { adapter: "openai", id: "gpt-4.1" },
+        connection: { secretKey: "encrypted-key" },
+        messages: [{ role: "user", content: "Hello" }],
+      }),
+    );
+  });
+
+  it("returns the provider error when a stream fails before any text", async () => {
+    // The AI SDK reports the failure to `onError` and ends `textStream` cleanly.
+    mocks.stream.mockImplementation(
+      async ({
+        onError,
+      }: {
+        onError: (event: { error: unknown }) => void;
+      }) => ({
+        textStream: new ReadableStream<string>({
+          start(controller) {
+            onError({ error: createProviderApiError("Invalid API key", 401) });
+            controller.close();
+          },
+        }),
+      }),
+    );
+
+    const response = await chatCompletionHandler(
+      createRequest({ ...baseBody, streaming: true }),
+    );
+
+    expect(response.status).toBe(401);
+    await expect(response.json()).resolves.toEqual({
+      error: "AI_APICallError",
+      message: "Invalid API key",
     });
   });
 
