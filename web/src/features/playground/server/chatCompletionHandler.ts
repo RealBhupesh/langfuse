@@ -149,16 +149,42 @@ export default async function chatCompletionHandler(req: NextRequest) {
       }
 
       if (streaming) {
-        const completion = await streamLLMText(completionParams);
-        return new Response(
-          completion.textStream.pipeThrough(new TextEncoderStream()),
-          {
-            status: 200,
-            headers: {
-              "Content-Type": "text/plain; charset=utf-8",
-            },
+        // The AI SDK reports stream failures only here; `textStream` just ends.
+        const streamErrors: unknown[] = [];
+        const completion = await streamLLMText({
+          ...completionParams,
+          onError: ({ error }) => {
+            streamErrors.push(error);
           },
-        );
+        });
+
+        // Hold the response until the first text arrives, so a call that fails
+        // before producing any can still return the provider's status and message.
+        const reader = completion.textStream.getReader();
+        const first = await reader.read();
+        if (first.done && streamErrors.length > 0) {
+          const [error] = streamErrors;
+          throw error instanceof Error ? error : new Error(String(error));
+        }
+
+        const textStream = new ReadableStream<string>({
+          start(controller) {
+            if (first.done) controller.close();
+            else controller.enqueue(first.value);
+          },
+          async pull(controller) {
+            const next = await reader.read();
+            if (next.done) controller.close();
+            else controller.enqueue(next.value);
+          },
+          cancel: (reason) => reader.cancel(reason),
+        });
+        return new Response(textStream.pipeThrough(new TextEncoderStream()), {
+          status: 200,
+          headers: {
+            "Content-Type": "text/plain; charset=utf-8",
+          },
+        });
       }
       const completion = await generateLLMText(nonStreamingCompletionParams);
       return NextResponse.json({
